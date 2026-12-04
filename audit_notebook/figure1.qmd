@@ -1,0 +1,446 @@
+---
+title: "Figure 1 (panels a–c): SARS-CoV-2 seropositivity, Cité Verte"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    df-print: paged
+    embed-resources: true
+    code-tools: true
+execute:
+  warning: false
+  message: false
+---
+
+Each step below follows the same pattern: **input**, then the **code**, then the **output**. Tables are paged, so you can scroll through every row.
+
+**Data files:**
+
+- [`yaounde_covid_en.zip`](data/yaounde_covid_en.zip): one row per respondent.
+- [`cite_verte_health_areas.zip`](data/cite_verte_health_areas.zip): the boundaries of the 9 neighbourhoods.
+
+**Definitions used throughout:**
+
+- *Seropositive* means IgG positive and/or IgM positive.
+- All proportions are crude. They are not reweighted by age and sex and not corrected for test accuracy.
+
+# 0. Setup
+
+```{r setup}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(sf)
+library(eulerr)
+library(scatterpie)
+library(packcircles)
+library(patchwork)
+library(scales)
+
+set.seed(2020)   # the jitter in step 5.4 is random; fix it so the figure can be reproduced
+sf_use_s2(FALSE)
+
+# Colours
+col_igg  <- "#257de0"  # IgG only
+col_igm  <- "#f47230"  # IgM only
+col_both <- "#00b894"  # IgG + IgM
+col_pos  <- "#f47230"  # seropositive slice of a household pie
+ink      <- "#333333"
+```
+
+# 1. Load raw data
+
+**Input:** the two files on disk.
+
+```{r load}
+raw <- read.csv(unz("data/yaounde_covid_en.zip", "yaounde_covid_en.csv"), stringsAsFactors = FALSE)
+neighbourhoods <- st_read("/vsizip/data/cite_verte_health_areas.zip/cite_verte_health_areas.geojson", quiet = TRUE)
+```
+
+**Output:** the respondent table, showing only the columns this figure uses.
+
+```{r load-out}
+dim(raw)
+raw |>
+  select(participant_id, household_id, neighbourhood, sex, age_years,
+         igg_result, igm_result, household_latitude, household_longitude)
+```
+
+**Output:** the neighbourhood polygons, without their geometry.
+
+```{r load-out-nb}
+st_drop_geometry(neighbourhoods)
+```
+
+# 2. Derive antibody variables
+
+**Input:** `igg_result`, `igm_result`, `age_years` and `sex`.
+
+**Code:**
+
+- Make logical flags for IgG, IgM and any positive result.
+- Assign each person to one of four mutually exclusive antibody categories.
+- Put ages into the five bands from the methods.
+
+```{r derive}
+d <- raw |>
+  mutate(
+    igg = igg_result == "Positive",
+    igm = igm_result == "Positive",
+    pos = igg | igm,
+    ab_cat = case_when(
+      igg & igm ~ "IgG + IgM",
+      igg       ~ "IgG only",
+      igm       ~ "IgM only",
+      TRUE      ~ "Negative"
+    ),
+    age_group = cut(age_years,
+                    breaks = c(-Inf, 14, 29, 44, 64, Inf),
+                    labels = c("5–14", "15–29", "30–44", "45–64", "65+")),
+    sex = factor(sex, levels = c("Female", "Male"))
+  )
+```
+
+**Output:** the new columns next to the columns they come from.
+
+```{r derive-out}
+d |> select(participant_id, igg_result, igm_result, igg, igm, pos, ab_cat,
+            age_years, age_group, sex)
+```
+
+**Checks:** the raw cross-tabulation matches the derived categories, and every age falls into a band.
+
+```{r derive-check}
+table(IgG = d$igg_result, IgM = d$igm_result)
+count(d, ab_cat)
+count(d, age_group)   # should contain no NA row
+```
+
+# 3. Panel a: Euler diagram
+
+**Input:** `d$igg` and `d$igm`.
+
+**Code:** count the people in each region of the diagram. The regions are mutually exclusive, and everyone sits inside the "All respondents" set.
+
+```{r a-counts}
+euler_counts <- tibble(
+  region = c("Negative (neither)", "IgG only", "IgM only", "IgG + IgM"),
+  n      = c(sum(!d$igg & !d$igm), sum(d$igg & !d$igm),
+             sum(!d$igg & d$igm),  sum(d$igg & d$igm))
+)
+```
+
+**Output:** the region counts. They should add up to `nrow(d)`.
+
+```{r a-counts-out}
+euler_counts
+sum(euler_counts$n) == nrow(d)
+```
+
+**Code:** fit the diagram and draw it.
+
+```{r a-plot, fig.width=5, fig.height=5}
+fit <- euler(c(
+  "All respondents"         = euler_counts$n[1],
+  "All respondents&IgG"     = euler_counts$n[2],
+  "All respondents&IgM"     = euler_counts$n[3],
+  "All respondents&IgG&IgM" = euler_counts$n[4]
+), shape = "ellipse")
+
+n_igg <- sum(d$igg); n_igm <- sum(d$igm)
+
+euler_grob <- plot(
+  fit,
+  fills  = list(fill = c("white", col_igg, col_igm), alpha = 0.75),
+  edges  = list(col = ink, lwd = 1),
+  labels = list(labels = c(paste0("All respondents\n(n = ", nrow(d), ")"),
+                           paste0("IgG+\n(n = ", n_igg, ")"),
+                           paste0("IgM+\n(n = ", n_igm, ")")),
+                fontsize = 9, col = ink),
+  quantities = list(fontsize = 9, col = ink)
+)
+
+p_a <- wrap_elements(full = euler_grob) +
+  labs(title = "a") +
+  theme(plot.title = element_text(face = "bold", size = 14))
+p_a
+```
+
+# 4. Panel b: seropositivity by age–sex stratum
+
+**Input:** `d`, using `sex`, `age_group`, `ab_cat` and `pos`.
+
+**Code:** compute two tables.
+
+- `b_counts` has one row per stratum and antibody category. These are the stacked bar segments.
+- `b_labels` has one row per stratum and gives the total seropositive. These are the labels above the bars.
+
+```{r b-data}
+b_counts <- d |>
+  count(sex, age_group, ab_cat) |>
+  group_by(sex, age_group) |>
+  mutate(N = sum(n), prop = n / N) |>
+  ungroup() |>
+  filter(ab_cat != "Negative") |>
+  mutate(ab_cat = factor(ab_cat, levels = c("IgM only", "IgG + IgM", "IgG only")))
+
+b_labels <- d |>
+  group_by(sex, age_group) |>
+  summarise(npos = sum(pos), N = n(), .groups = "drop") |>
+  mutate(prop = npos / N,
+         lab  = paste0(percent(prop, accuracy = 1), "\n(", npos, "/", N, ")"))
+```
+
+**Output:** the bar segments.
+
+```{r b-data-out1}
+b_counts
+```
+
+**Output:** the bar labels.
+
+```{r b-data-out2}
+b_labels
+```
+
+**Check:** within each stratum, the segments add up to the label total.
+
+```{r b-check}
+b_counts |>
+  group_by(sex, age_group) |>
+  summarise(seg_sum = sum(n), .groups = "drop") |>
+  left_join(b_labels, by = c("sex", "age_group")) |>
+  summarise(all_match = all(seg_sum == npos))
+```
+
+**Code:** draw the stacked bars.
+
+```{r b-plot, fig.width=6.5, fig.height=5}
+p_b <- ggplot(b_counts, aes(age_group, prop, fill = ab_cat)) +
+  geom_col(width = 0.7, colour = "white", linewidth = 0.4) +
+  geom_text(data = b_labels, aes(age_group, prop, label = lab),
+            inherit.aes = FALSE, vjust = -0.25, size = 2.8,
+            colour = ink, lineheight = 0.9) +
+  facet_wrap(~sex) +
+  scale_fill_manual(values = c("IgG only" = col_igg, "IgG + IgM" = col_both,
+                               "IgM only" = col_igm),
+                    breaks = c("IgG only", "IgG + IgM", "IgM only"),
+                    name = "Antibody") +
+  scale_y_continuous(labels = percent_format(accuracy = 1),
+                     limits = c(0, 0.62), expand = c(0, 0)) +
+  labs(title = "b", x = "Age group (years)", y = "Seropositive") +
+  theme_minimal(base_size = 10) +
+  theme(plot.title = element_text(face = "bold", size = 14),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor   = element_blank(),
+        panel.grid.major.y = element_line(colour = "#ececec"),
+        strip.text = element_text(face = "bold"),
+        legend.position = "top")
+p_b
+```
+
+# 5. Panel c: household and neighbourhood map
+
+## 5.1 Neighbourhood seroprevalence (the choropleth fill)
+
+**Input:** `d`, using `neighbourhood` and `pos`, plus the neighbourhood polygons.
+
+**Code:** compute the share seropositive in each neighbourhood, then join it to the polygons by name. The polygons are reprojected to UTM 32N so that distances and pie sizes can be given in metres.
+
+```{r c-nb}
+crs_utm <- 32632
+
+nb_prev <- d |>
+  group_by(neighbourhood) |>
+  summarise(n = n(), n_pos = sum(pos), prev = n_pos / n, .groups = "drop")
+
+nb_utm <- neighbourhoods |>
+  st_transform(crs_utm) |>
+  left_join(nb_prev, by = "neighbourhood")
+```
+
+**Output:** one row per neighbourhood. Any NA in `prev` would mean a name didn't match between the two files.
+
+```{r c-nb-out}
+st_drop_geometry(nb_utm)
+```
+
+## 5.2 Collapse respondents to households
+
+**Input:** person-level coordinates. GPS was recorded at each interview, so one household can have several slightly different readings. For example:
+
+```{r c-hh-in}
+d |>
+  filter(household_id == "TSINGAOLIGA_005") |>
+  select(participant_id, household_id, household_latitude, household_longitude, pos)
+```
+
+**Code:** keep one row per household.
+
+- The location is the median of its members' coordinates.
+- The size is the number of tested members.
+- Members are counted as seropositive or seronegative.
+
+```{r c-hh}
+hh <- d |>
+  group_by(household_id) |>
+  summarise(
+    neighbourhood = first(neighbourhood),   # one household is split across two names; keep the first
+    lat          = median(household_latitude,  na.rm = TRUE),
+    lon          = median(household_longitude, na.rm = TRUE),
+    n_gps_points = sum(!is.na(household_latitude)),
+    size         = n(),
+    Seropositive = sum(pos),
+    Seronegative = sum(!pos),
+    .groups = "drop"
+  )
+```
+
+**Output:** one row per household.
+
+```{r c-hh-out}
+nrow(hh)
+hh
+```
+
+## 5.3 Exclude households that can't be placed on the map
+
+**Input:** `hh`.
+
+**Code:** a household is excluded if it has no coordinates, or if its point is more than 500 m outside the district boundary. Points closer than that are treated as ordinary GPS error and kept.
+
+```{r c-excl}
+hh_geo <- hh |>
+  filter(!is.na(lat), !is.na(lon)) |>
+  st_as_sf(coords = c("lon", "lat"), crs = 4326, remove = FALSE) |>
+  st_transform(crs_utm)
+
+hh_geo$dist_outside_m <- as.numeric(st_distance(hh_geo, st_union(nb_utm)))
+
+excluded <- bind_rows(
+  hh |> filter(is.na(lat) | is.na(lon)) |>
+    mutate(reason = "missing coordinates"),
+  hh_geo |> st_drop_geometry() |> filter(dist_outside_m > 500) |>
+    mutate(reason = "> 500 m outside district")
+) |>
+  select(household_id, neighbourhood, lat, lon, dist_outside_m, reason)
+
+hh_geo <- hh_geo |> filter(dist_outside_m <= 500)
+n_hidden <- nrow(excluded)
+```
+
+**Output:** the excluded households, with the reason for each.
+
+```{r c-excl-out}
+excluded
+```
+
+**Output:** the points that fall slightly outside the boundary but are kept.
+
+```{r c-excl-out2}
+hh_geo |> st_drop_geometry() |> filter(dist_outside_m > 0) |>
+  select(household_id, neighbourhood, dist_outside_m) |> arrange(dist_outside_m)
+```
+
+## 5.4 Jitter and dodge the pies
+
+**Input:** `hh_geo`, the households that can be mapped, in UTM metres.
+
+**Code:**
+
+1. Make each pie's area proportional to household size: radius = 28 m × √size.
+2. Move every household by a random 0–120 m in x and in y, to protect anonymity.
+3. Push overlapping pies apart with `packcircles::circleRepelLayout`.
+
+```{r c-jitter}
+r_scale <- 28
+jit     <- 120
+
+xy <- st_coordinates(hh_geo)
+hh_xy <- hh_geo |>
+  st_drop_geometry() |>
+  mutate(x_true = xy[, 1], y_true = xy[, 2],
+         r      = r_scale * sqrt(size),
+         x_jit  = x_true + runif(n(), -jit, jit),
+         y_jit  = y_true + runif(n(), -jit, jit))
+
+packed <- circleRepelLayout(
+  data.frame(x = hh_xy$x_jit, y = hh_xy$y_jit, r = hh_xy$r * 1.05),
+  sizetype = "radius", maxiter = 2000
+)$layout
+
+hh_xy <- hh_xy |>
+  mutate(x = packed$x, y = packed$y,
+         displacement_m = sqrt((x - x_true)^2 + (y - y_true)^2))
+```
+
+**Output:** for each household, the true position, the jittered position, the final position, and how far it moved in total. These are the exact rows the pies are drawn from.
+
+```{r c-jitter-out}
+hh_xy |>
+  select(household_id, size, Seropositive, Seronegative, r,
+         x_true, y_true, x_jit, y_jit, x, y, displacement_m) |>
+  mutate(across(c(r, x_true:displacement_m), round))
+summary(hh_xy$displacement_m)
+```
+
+## 5.5 Draw the map
+
+```{r c-plot, fig.width=10, fig.height=8}
+size_breaks <- c(2, 5, 10)
+bb    <- st_bbox(nb_utm)
+leg_r <- r_scale * sqrt(size_breaks)
+size_leg <- data.frame(
+  r  = leg_r,
+  x0 = bb[["xmin"]] + 300 + cumsum(c(0, head(leg_r, -1) + leg_r[-1] + 120)),
+  y0 = bb[["ymin"]] + 500
+)
+
+p_c <- ggplot() +
+  geom_sf(data = nb_utm, aes(fill = prev), colour = "white", linewidth = 0.6) +
+  scale_fill_gradient(low = "#b6d5f8", high = "#0f4a96",
+                      labels = percent_format(accuracy = 1),
+                      name = "Neighbourhood\nseroprevalence",
+                      guide = guide_colourbar(barheight = unit(2.5, "cm"), order = 1)) +
+  ggnewscale::new_scale_fill() +
+  geom_scatterpie(data = hh_xy, aes(x = x, y = y, r = r),
+                  cols = c("Seropositive", "Seronegative"),
+                  colour = ink, linewidth = 0.15, alpha = 0.95) +
+  ggforce::geom_circle(data = size_leg, aes(x0 = x0, y0 = y0, r = r),
+                       inherit.aes = FALSE, colour = ink, fill = NA, linewidth = 0.3) +
+  annotate("text", x = size_leg$x0, y = size_leg$y0 - size_leg$r - 90,
+           label = size_breaks, size = 2.8, colour = ink) +
+  annotate("text", x = min(size_leg$x0 - size_leg$r), hjust = 0,
+           y = max(size_leg$y0 + size_leg$r) + 120,
+           label = "Household size", size = 3, colour = ink) +
+  geom_sf_label(data = nb_utm, aes(label = neighbourhood),
+                size = 2.3, colour = ink, fill = alpha("white", 0.7),
+                linewidth = 0, label.padding = unit(0.08, "lines")) +
+  scale_fill_manual(values = c(Seropositive = col_pos, Seronegative = "white"),
+                    name = "Household members",
+                    guide = guide_legend(order = 2, override.aes = list(colour = ink))) +
+  coord_sf(crs = crs_utm, datum = NA) +
+  labs(title = "c", x = NULL, y = NULL,
+       caption = paste0(n_hidden, " households not shown (missing or improperly-coded ",
+                        "coordinates). Pies jittered and dodged.")) +
+  theme_void(base_size = 10) +
+  theme(plot.title   = element_text(face = "bold", size = 14),
+        plot.caption = element_text(size = 7.5, colour = "#666666", hjust = 0))
+p_c
+```
+
+# 6. Assemble and save
+
+```{r assemble, fig.width=11, fig.height=12}
+fig <- (p_a | p_b) / p_c + plot_layout(heights = c(1, 1.6))
+
+ggsave("figure1_abc.png", fig, width = 11, height = 12, dpi = 300, bg = "white")
+ggsave("figure1_abc.pdf", fig, width = 11, height = 12, bg = "white", device = cairo_pdf)
+fig
+```
+
+# 7. Session info
+
+```{r session}
+sessionInfo()
+```

@@ -1,0 +1,34 @@
+/*-- scss:defaults --*/
+$font-family-sans-serif: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+$font-family-monospace: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+$body-color: #1f2933;
+$headings-color: #0A3F44;
+$link-color: #0F5A60;
+$primary: #0F5A60;
+$code-color: #8a3b12;
+$code-block-bg: #f5f7fa;
+$font-size-root: 17px;
+$line-height-base: 1.65;
+
+/*-- scss:rules --*/
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400&display=swap");
+
+h1.title { font-weight: 700; letter-spacing: -0.02em; }
+.subtitle { color: #52606d; font-weight: 400; }
+h2 { font-weight: 700; letter-spacing: -0.01em; margin-top: 2.6rem; padding-bottom: 0.3rem; border-bottom: 1px solid #e4e7eb; }
+h3 { font-weight: 600; margin-top: 1.8rem; }
+div.sourceCode, pre { border: 1px solid #e4e7eb; border-radius: 6px; }
+pre code { white-space: pre-wrap; }
+.figure-box {
+  border: 1px solid #C3D6D7; border-radius: 8px; background: #f6fafa;
+  padding: 0.2rem 1.25rem 0.9rem; margin: 1.2rem 0 1.6rem;
+  .figure-box-title { font-weight: 700; color: #0A3F44; margin: 0.9rem 0 0.55rem;
+    padding-bottom: 0.45rem; border-bottom: 1px solid #C3D6D7; p { margin: 0; } }
+  .figure-box-caption { font-size: 0.92rem; color: #3e4c59; line-height: 1.55; }
+}
+.card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem; margin: 1.2rem 0 2rem; }
+.card-grid > div { border: 1px solid #C3D6D7; border-radius: 10px; padding: 1rem 1.1rem; background: #fff; }
+.card-grid > div p:first-child { font-weight: 700; color: #0A3F44; margin-bottom: .35rem; }
+.card-grid > div p { margin-bottom: .4rem; font-size: .95rem; }
+.kicker { color: #C28B1E; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; font-size: .78rem; }
+.callout { border-radius: 6px; }

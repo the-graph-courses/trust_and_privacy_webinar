@@ -1,0 +1,137 @@
+---
+title: "An auditable analysis notebook"
+subtitle: "Example from the Trust & Privacy for AI Agents session · CAS in Health Data Science, University of Geneva"
+format:
+  html:
+    theme: [cosmo, style.scss]
+    embed-resources: true
+    code-tools: true
+    code-copy: true
+    toc: true
+    df-print: kable
+---
+
+When an AI agent analyses data for you, ask it to work in a notebook like this one, not just to hand back a plot. A prompt that works:
+
+```markdown
+Work in a Quarto notebook. Print row counts after each step.
+Add checks that stop the script if an assumption is wrong.
+Log every cleaning or analysis decision in a table at the end.
+```
+
+This notebook reproduces panel b of Figure 1 from [Nwosu *et al.* (2021)](https://www.nature.com/articles/s41467-021-25946-0) using the public Yaoundé dataset. To review it, look at the row counts, the checks, the [decision log](#decision-log) and the [spot-check](#spot-check). You don't need to read every line.
+
+**The full notebook from the live demo** (Figure 1, panels a–c, with input → code → output at every step): [figure1.html](figure1.html)
+
+**Data:** [survey data (zip)](data/yaounde_covid_en.zip) · [neighbourhood shapefiles (zip)](data/cite_verte_health_areas.zip) · download this notebook with the **</> Code** button at the top right.
+
+## Setup
+
+```{r}
+#| message: false
+#| warning: false
+library(tidyverse)
+
+decisions <- tibble(id = character(), decision = character(), why = character())
+log_decision <- function(id, decision, why) {
+  decisions <<- add_row(decisions, id = id, decision = decision, why = why)
+}
+```
+
+## 1. Load and check
+
+```{r}
+raw <- read_csv("data/yaounde_covid_en.zip", show_col_types = FALSE)
+nrow(raw)
+
+d <- raw |> select(participant_id, sex, age_years, igg_result, igm_result)
+
+# Each check stops the notebook if it fails
+stopifnot(
+  "participant IDs are unique"      = !anyDuplicated(d$participant_id),
+  "IgG result is Positive/Negative" = all(d$igg_result %in% c("Positive", "Negative")),
+  "IgM result is Positive/Negative" = all(d$igm_result %in% c("Positive", "Negative")),
+  "sex is Female/Male"              = all(d$sex %in% c("Female", "Male")),
+  "ages are present and plausible"  = all(between(d$age_years, 5, 100))
+)
+
+log_decision("D1", "Use all 971 rows", "Public file already excludes non-validated surveys and missing serology.")
+```
+
+## 2. Derive seropositivity
+
+```{r}
+d <- d |>
+  mutate(positive = igg_result == "Positive" | igm_result == "Positive")
+
+count(d, igg_result, igm_result, positive)
+
+log_decision("D2", "Positive = IgG and/or IgM positive", "Matches the figure legend.")
+```
+
+## 3. Age groups {#age-groups}
+
+The decision that matters most is the edge: is a 65-year-old in "45–64" or "65+"?
+
+```{r}
+d <- d |>
+  mutate(age_group = cut(age_years, c(5, 15, 30, 45, 65, Inf), right = FALSE,
+                         labels = c("5-14", "15-29", "30-44", "45-64", "65+")))
+
+stopifnot("every participant has an age group" = !anyNA(d$age_group))
+nrow(d)
+
+# Show the boundary explicitly
+d |> filter(between(age_years, 63, 67)) |> count(age_years, age_group)
+
+log_decision("D3", "65-year-olds go in 65+", "The label '65+' includes 65.")
+```
+
+This is where the bug in the 2021 code was. The published figure shows 24 women and 16 men aged 65+. That only matches if 65-year-olds go in 45–64. The AI agents put them in 65+, giving 26 women and 19 men, and they were right.
+
+## 4. Table and figure
+
+```{r}
+tab <- d |>
+  summarise(n = n(), positive = sum(positive), .by = c(sex, age_group)) |>
+  mutate(pct = round(100 * positive / n, 1)) |>
+  arrange(sex, age_group)
+tab
+
+stopifnot("strata add up to the full sample" = sum(tab$n) == nrow(d))
+```
+
+```{r}
+#| fig-width: 8
+#| fig-height: 4
+#| fig-alt: "Seropositivity by age group and sex, females left and males right"
+ggplot(tab, aes(if_else(sex == "Female", -pct, pct), age_group, fill = sex)) +
+  geom_col(width = 0.7) +
+  geom_vline(xintercept = 0) +
+  geom_text(aes(label = sprintf("%.1f%% (%d/%d)", pct, positive, n),
+                hjust = if_else(sex == "Female", 1.1, -0.1)), size = 3.3) +
+  scale_x_continuous(labels = \(x) paste0(abs(x), "%"), limits = c(-80, 80)) +
+  scale_fill_manual(values = c(Female = "#2E7F85", Male = "#C28B1E")) +
+  labs(x = "IgG and/or IgM seropositive (%)", y = "Age group", fill = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top", panel.grid.major.y = element_blank())
+```
+
+## 5. Spot-check one number {#spot-check}
+
+Recompute one cell a different way, here with base R instead of the pipeline above.
+
+```{r}
+by_hand <- sum(raw$sex == "Female" & raw$age_years >= 30 & raw$age_years < 45 &
+               (raw$igg_result == "Positive" | raw$igm_result == "Positive"))
+from_table <- tab$positive[tab$sex == "Female" & tab$age_group == "30-44"]
+
+c(by_hand = by_hand, from_table = from_table)
+stopifnot(by_hand == from_table)
+```
+
+## Decision log {#decision-log}
+
+```{r}
+decisions
+```
