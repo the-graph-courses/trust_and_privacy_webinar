@@ -2,3 +2,4 @@ project:
   output-dir: ../docs
   resources:
     - data/*.zip
+    - slides/*.pdf

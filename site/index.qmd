@@ -23,6 +23,8 @@ This notebook reproduces panel b of Figure 1 from [Nwosu *et al.* (2021)](https:
 
 **The full notebook from the live demo** (Figure 1, panels a–c, with input → code → output at every step): [figure1.html](figure1.html)
 
+**Slides:** [PDF](slides/trust_privacy_ai_agents_slides.pdf)
+
 **Data:** [survey data (zip)](data/yaounde_covid_en.zip) · [neighbourhood shapefiles (zip)](data/cite_verte_health_areas.zip) · download this notebook with the **</> Code** button at the top right.
 
 ## Setup
